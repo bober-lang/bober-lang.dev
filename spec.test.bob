@@ -1,0 +1,86 @@
+import { indexOf } from "std/algo"
+import { parse } from "std/encoding/xml"
+import { ParseError } from "std/string"
+import { Invalid, Spec } from "./spec"
+
+const source = "https://github.com/bober-lang/bober/blob/abc/"
+
+/// The spec in xml, whose root shall be <spec>.
+function spec(xml: string): Spec throws Invalid {
+	try {
+		return new Spec(parse(xml).children[0], source)
+	} catch (e: ParseError) {
+		throw new Invalid("not XML")
+	}
+}
+
+/// Whether s holds sub.
+function has(s: string, sub: string): bool { return indexOf(s, sub) >= 0 }
+
+const unions = `<spec>
+<section title="Types">
+	<section title="Casts"><p>x</p></section>
+	<section title="Unions, tagged" at="src/type.bob:691">
+		<p><code>A | B</code> holds a <dfn>tag</dfn>, which
+			<code>instanceof</code> (<ref>Casts</ref>) tests.</p>
+		<grammar>Union = Type {"|" Type}</grammar>
+		<example>
+			let u: Square | Circle
+			if (u instanceof Square) {
+				print(u.side)
+			}
+		</example>
+		<ul><li>one <em>two</em></li></ul>
+		<table><tr><th>TS</th><th>bober</th></tr><tr><td><code>number</code></td><td><code>f64 | null</code></td></tr></table>
+	</section>
+</section>
+</spec>`
+
+test "sections are numbered by where they are" {
+	const s = spec(unions)
+	assert s.numbers.get("Types") == "1" && s.numbers.get("Casts") == "1.1" && s.numbers.get("Unions, tagged") == "1.2"
+}
+
+test "html" {
+	const h = spec(unions).html()
+	assert has(h, `<li><a href="#unions-tagged">1.2 Unions, tagged</a>`)
+	assert has(h, `<section id="unions-tagged">\n<h3>1.2 Unions, tagged</h3>\n`)
+	assert has(h, `<p class="at"><a href="${source}src/type.bob#L691">src/type.bob:691</a></p>`)
+	assert has(spec(`<spec><section title="A" at="a&quot;&gt;:1"/></spec>`).html(), `href="${source}a&quot;&gt;#L1"`)
+	assert has(h, `<code>A | B</code> holds a <dfn>tag</dfn>`)
+	assert has(h, `(<a href="#casts" title="Casts">§1.1</a>)`)
+	assert has(h, `<pre class="grammar"><code>Union = Type {&quot;|&quot; Type}</code></pre>`)
+	assert has(h,
+		"<code class=\"language-bober\">let u: Square | Circle\nif (u instanceof Square) {\n\tprint(u.side)\n}</code>")
+	assert has(h, "<ul>\n<li>one <em>two</em></li>\n</ul>")
+	assert has(h, "<tr><td><code>number</code></td><td><code>f64 | null</code></td></tr>")
+}
+
+test "markdown" {
+	const m = spec(unions).markdown()
+	assert has(m, `### 1.2 Unions, tagged\n\n*[src/type.bob:691](${source}src/type.bob#L691)*\n\n`)
+	assert has(m, "`A | B` holds a *tag*, which `instanceof` (§1.1) tests.\n\n")
+	assert has(m, "```grammar\nUnion = Type {\"|\" Type}\n```")
+	assert has(m, "- one *two*\n")
+	assert has(m, "| TS | bober |\n| --- | --- |\n| `number` | `f64 \\| null` |\n")
+}
+
+test "what breaks the shape is rejected" {
+	for (const xml of [`<spec><section title="A"/><section title="A"/></spec>`, `<spec><section/></spec>`,
+		`<spec><p><ref>B</ref></p></spec>`]) {
+		let threw = false
+		try {
+			spec(xml)
+		} catch (e: Invalid) {
+			threw = true
+		}
+		assert threw
+	}
+	let threw = false
+	try {
+		spec(`<spec><table><td/></table></spec>`).html()
+	} catch (e: Invalid) {
+		threw = true
+	}
+	assert threw
+}

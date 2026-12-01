@@ -1,0 +1,15 @@
+import { Token, place } from "./tokens"
+
+function show(ts: Token[]): string { return ts.map(t => `${t.at}+${t.length} ${t.kind}`).join(", ") }
+
+test "tokens are placed by line and utf-16 unit, each from the last" {
+	const code = "const é = 1\nf(é, \u{1F600}x)"
+	// é at line 0 char 6; f at line 1 char 0; é at char 2; x after the emoji's two units, at char 7
+	const data = [0, 6, 1, 1, 2, 1, 0, 1, 0, 0, 0, 2, 1, 1, 0, 0, 5, 1, 1, 0]
+	assert show(place(code, data, ["function", "variable", "type"], ["declaration", "readonly"]))
+		== "6+2 variable.readonly, 13+1 function, 15+2 variable, 23+1 variable"
+}
+
+test "what the legend lacks or the code does not reach is left out" {
+	assert show(place("a", [0, 0, 1, 9, 0, 5, 0, 1, 0, 0], ["variable"], [])) == ""
+}

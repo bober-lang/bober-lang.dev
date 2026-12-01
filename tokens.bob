@@ -1,0 +1,193 @@
+//! What `bober lsp` tells of the names in Bober's code, its semantic tokens: each name's kind, as a type or a function,
+//! and whether it is readonly. One server, fed its messages from a file, answers for all the code at once; a bober
+//! whose server tells none answers with none.
+
+import { indexOf } from "std/algo"
+import { EncodeError, Raw, Rest, Unknown, decode, encode } from "std/encoding/json"
+import { readFile, writeFile } from "std/fs"
+import { join } from "std/fs/path"
+import { run } from "std/process"
+import { ParseError, parseInt } from "std/string"
+import { fclose, fileno, fopen } from "stdio.h"
+import { close, dup, dup2 } from "unistd.h"
+
+/// A name in code: where its bytes start, how many there are, and its kind as the server's legend has it, with
+/// "readonly" after a dot if it is.
+export class Token {
+	at: i32
+	length: i32
+	kind: string
+
+	constructor(at: i32, length: i32, kind: string) {
+		this.at = at
+		this.length = length
+		this.kind = kind
+	}
+}
+
+/// What bober lsp failed at.
+export class LspError {
+	msg: string
+
+	constructor(msg: string) { this.msg = msg }
+}
+
+class Message {
+	jsonrpc = ""
+	id: i32 | null = null
+	method = ""
+	params = new Raw()
+	result = new Raw()
+	rest: Unknown[] @Rest = [] // what else it says
+}
+
+class Legend {
+	tokenTypes: string[] = []
+	tokenModifiers: string[] = []
+	rest: Unknown[] @Rest = [] // what else it says
+}
+
+class Provider {
+	legend = new Legend()
+	full = false
+	rest: Unknown[] @Rest = [] // what else it says
+}
+
+class Capabilities {
+	semanticTokensProvider: Provider | null = null
+	rest: Unknown[] @Rest = [] // what else it says
+}
+
+class Initialized {
+	capabilities = new Capabilities()
+	rest: Unknown[] @Rest = [] // what else it says
+}
+
+class Tokens {
+	data: i32[] = []
+	rest: Unknown[] @Rest = [] // what else it says
+}
+
+/// The names in each of codes, by the server `bober lsp` is, run with tmp for its files.
+export function semanticTokens(codes: string[], tmp: string): Token[][] throws LspError | IoError {
+	let input = message(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"capabilities":{}}}`)
+	for (let i = 0; i < codes.length; i++) {
+		const uri = json(`file://${join(tmp, `code${i}.bob`)}`)
+		const doc = `{"textDocument":{"uri":${uri}}}`
+		input += message(`{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":${uri},`
+			+ `"languageId":"bober","version":1,"text":${json(codes[i])}}}}`)
+		input += message(`{"jsonrpc":"2.0","id":${i + 1},"method":"textDocument/semanticTokens/full","params":${doc}}`)
+		input += message(`{"jsonrpc":"2.0","method":"textDocument/didClose","params":${doc}}`)
+	}
+	input += message(`{"jsonrpc":"2.0","method":"exit"}`)
+	const requests = join(tmp, "lsp.in")
+	const out = join(tmp, "lsp.out")
+	writeFile(requests, input)
+	if (withStdin(requests, () => run(["bober", "lsp"], out)) != 0) {
+		throw new LspError(`bober lsp failed:\n${readFile(out)}`)
+	}
+	const tokens: Token[][] = codes.map(_ => [])
+	let legend = new Legend()
+	let at = ""
+	try {
+		for (const body of bodies(readFile(out))) {
+			at = body
+			const m = decode[Message](body)
+			if (m.id == null) {
+				continue
+			} else if (m.id! == 0) {
+				legend = decode[Initialized](m.result.text).capabilities.semanticTokensProvider?.legend ?? legend
+			} else if (m.result.text != "null") {
+				tokens[m.id! - 1] = place(codes[m.id! - 1], decode[Tokens](m.result.text).data, legend.tokenTypes,
+					legend.tokenModifiers)
+			}
+		}
+	} catch (e: ParseError) {
+		throw new LspError(`bober lsp answered what this does not read: ${e.kind} error at byte ${e.at} of ${at}`)
+	}
+	return tokens
+}
+
+/// The tokens of data, five numbers each, in code: a line and a start, each from the last token's, a length, a kind
+/// and modifiers, a bit each, which kinds and modifiers name. Lines' characters are counted in utf-16 units.
+export function place(code: string, data: i32[], kinds: string[], modifiers: string[]): Token[] {
+	const out: Token[] = []
+	const starts = [0] // of each line
+	for (let i = 0; i < code.length; i++) {
+		if (code[i] == 10) {
+			starts.push(i + 1)
+		}
+	}
+	let line = 0
+	let char = 0
+	for (let i = 0; i + 4 < data.length; i += 5) {
+		line += data[i]
+		char = if (data[i] == 0) char + data[i + 1] else data[i + 1]
+		if (line >= starts.length || data[i + 3] >= kinds.length) {
+			continue
+		}
+		const at = bytes(code, starts[line], char)
+		const readonly = modifiers.indexOf("readonly")
+		const ro = readonly >= 0 && (data[i + 4] & (1 << readonly)) != 0
+		out.push(new Token(at, bytes(code, at, data[i + 2]) - at, kinds[data[i + 3]] + (if (ro) ".readonly" else "")))
+	}
+	return out
+}
+
+/// Where in code the n-th utf-16 unit from from is.
+function bytes(code: string, from: i32, n: i32): i32 {
+	let i = from
+	let units = 0
+	while (units < n && i < code.length && code[i] != 10) {
+		const b = code[i]
+		i += if (b < 0xc0) 1 else if (b < 0xe0) 2 else if (b < 0xf0) 3 else 4
+		units += if (b >= 0xf0) 2 else 1
+	}
+	return i
+}
+
+/// f's result, run with the file path as stdin, which a program f runs reads.
+function withStdin(path: string, f: () => i32 throws IoError): i32 throws LspError | IoError {
+	const file = fopen(path, "r")
+	if (file == 0) {
+		throw new LspError(`cannot read ${path}`)
+	}
+	const saved = dup(0)
+	dup2(fileno(file), 0)
+	try {
+		return f()
+	} finally {
+		dup2(saved, 0)
+		close(saved)
+		fclose(file)
+	}
+}
+
+/// The message with body, as the protocol frames it.
+function message(body: string): string { return `Content-Length: ${body.length}\r\n\r\n${body}` }
+
+/// The bodies of the messages in s.
+function bodies(s: string): string[] throws ParseError {
+	const out: string[] = []
+	let i = 0
+	while (i < s.length) {
+		const at = indexOf(s, "Content-Length: ", i)
+		const head = indexOf(s, "\r\n\r\n", at)
+		if (at < 0 || head < 0) {
+			break
+		}
+		const n = parseInt(s.slice(at + 16, head))
+		out.push(s.slice(head + 4, head + 4 + n))
+		i = head + 4 + n
+	}
+	return out
+}
+
+/// s as a JSON string.
+function json(s: string): string {
+	try {
+		return encode(s)
+	} catch (e: EncodeError) {
+		return "\"\"" // a string is no float
+	}
+}

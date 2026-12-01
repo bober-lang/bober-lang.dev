@@ -1,0 +1,267 @@
+//! The spec, in XML as bober's src/spec.bob writes it, as HTML and as Markdown. <spec> holds <section>s, each with a title,
+//! one of its own, and at, the place in bober's source that does what it says, as src/type.bob:691; a section holds
+//! blocks, <p>, <ul> or <ol> of <li>s, <table> of <tr>s of <th>s and <td>s, <grammar> and <example>, and then the
+//! sections below it. Text, of a p, li, th or td, may hold <code>, <dfn>, <em>, and <ref>, a section's title, which
+//! stands for that section's number, its place in the tree: §7.12 is the 12th section of the 7th. The Markdown is for
+//! reading, not rendering: its text is as written.
+
+import { HashMap } from "std/collections/hashmap"
+import { Node } from "std/encoding/xml"
+import { indexOf } from "std/algo"
+import { isAlphanumeric } from "std/ascii"
+import { lower, replace, split, trim } from "std/string"
+import { escape } from "./highlight"
+
+/// A spec that breaks the shape above, by what is wrong where.
+export class Invalid {
+	msg: string
+
+	constructor(msg: string) { this.msg = msg }
+}
+
+export class Spec {
+	/// The <spec> element.
+	root: Node
+	/// Where a section's place in bober's source is, as https://github.com/bober-lang/bober/blob/<commit>/.
+	source: string
+	/// Each section's number by its title.
+	numbers = new HashMap[string, string]()
+
+	constructor(root: Node, source: string) throws Invalid {
+		this.root = root
+		this.source = source
+		this.number(root, "")
+		for (const r of root.elements("ref")) {
+			if (!this.numbers.has(r.text())) {
+				throw new Invalid(`<ref>${r.text()}</ref>: no section has that title`)
+			}
+		}
+	}
+
+	/// Numbers the sections in n, under the number of n's own, prefix.
+	number(n: Node, prefix: string) throws Invalid {
+		let i = 0
+		for (const s of n.children.filter(c => c.kind == "element" && c.name == "section")) {
+			i++
+			const title = need(s, "title")
+			if (this.numbers.has(title)) {
+				throw new Invalid(`<section title="${title}">: another has that title`)
+			}
+			this.numbers.set(title, `${prefix}${i}`)
+			this.number(s, `${prefix}${i}.`)
+		}
+	}
+
+	/// The spec as the body of a page: its title, the contents, then its sections.
+	html(): string throws Invalid {
+		return `<h1>Specification</h1>\n<nav>\n${this.contents(this.root)}</nav>\n${this.blocksHtml(this.root, 1)}`
+	}
+
+	/// A nested list linking the sections in n, or "" if it has none.
+	contents(n: Node): string {
+		let out = ""
+		for (const s of sections(n)) {
+			const title = s.attr("title")!
+			out += `<li><a href="#${id(title)}">${this.numbers.get(title)!} ${escape(title)}</a>\n${this.contents(s)}</li>\n`
+		}
+		return if (out == "") "" else `<ul>\n${out}</ul>\n`
+	}
+
+	/// The blocks and sections in n, a section depth levels down, as HTML.
+	blocksHtml(n: Node, depth: i32): string throws Invalid {
+		let out = ""
+		for (const b of elements(n)) {
+			if (b.name == "section") {
+				const title = b.attr("title")!
+				const h = if (depth < 6) depth + 1 else 6
+				out += `<section id="${id(title)}">\n<h${h}>${this.numbers.get(title)!} ${escape(title)}</h${h}>\n`
+				out += this.atHtml(b) + this.blocksHtml(b, depth + 1) + "</section>\n"
+			} else if (b.name == "p") {
+				out += `<p>${this.inlineHtml(b)}</p>\n`
+			} else if (b.name == "ul" || b.name == "ol") {
+				out += `<${b.name}>\n${elements(b).map(li => `<li>${this.inlineHtml(item(li))}</li>\n`).join("")}</${b.name}>\n`
+			} else if (b.name == "table") {
+				out += "<table>\n"
+				for (const tr of elements(b)) {
+					out += `<tr>${cells(tr).map(c => `<${c.name}>${this.inlineHtml(c)}</${c.name}>`).join("")}</tr>\n`
+				}
+				out += "</table>\n"
+			} else if (b.name == "grammar") {
+				out += `<pre class="grammar"><code>${escape(verbatim(b))}</code></pre>\n`
+			} else if (b.name == "example") {
+				out += `<pre><code class="language-bober">${escape(verbatim(b))}</code></pre>\n`
+			} else {
+				throw new Invalid(`<${b.name}>: not a block`)
+			}
+		}
+		return out
+	}
+
+	/// The link to section s's place in bober's source, if it has one.
+	atHtml(s: Node): string {
+		const at = s.attr("at")
+		return if (at == null) "" else `<p class="at"><a href="${escape(this.link(at!))}">${escape(at!)}</a></p>\n`
+	}
+
+	/// The text in n as HTML.
+	inlineHtml(n: Node): string throws Invalid {
+		let out = ""
+		for (const c of n.children) {
+			if (c.kind == "text") {
+				out += escape(c.data)
+			} else if (c.kind != "element") {
+				continue
+			} else if (c.name == "code" || c.name == "dfn" || c.name == "em") {
+				out += `<${c.name}>${this.inlineHtml(c)}</${c.name}>`
+			} else if (c.name == "ref") {
+				const to = c.text()
+				out += `<a href="#${id(to)}" title="${escape(to)}">§${this.numbers.get(to)!}</a>`
+			} else {
+				throw new Invalid(`<${c.name}> in <${n.name}>: not text`)
+			}
+		}
+		return out
+	}
+
+	/// The spec as Markdown.
+	markdown(): string throws Invalid { return "# Specification\n\n" + this.blocksMarkdown(this.root, 1) }
+
+	/// The blocks and sections in n, a section depth levels down, as Markdown.
+	blocksMarkdown(n: Node, depth: i32): string throws Invalid {
+		let out = ""
+		for (const b of elements(n)) {
+			if (b.name == "section") {
+				const at = b.attr("at")
+				out += `${"######".slice(0, if (depth < 6) depth + 1 else 6)} ${this.numbers.get(b.attr("title")!)!} `
+					+ `${b.attr("title")!}\n\n${if (at == null) "" else `*[${at!}](${this.link(at!)})*\n\n`}`
+				out += this.blocksMarkdown(b, depth + 1)
+			} else if (b.name == "p") {
+				out += this.inlineMarkdown(b) + "\n\n"
+			} else if (b.name == "ul" || b.name == "ol") {
+				const bullet = if (b.name == "ul") "-" else "1."
+				out += elements(b).map(li => `${bullet} ${this.inlineMarkdown(item(li))}\n`).join("") + "\n"
+			} else if (b.name == "table") {
+				// A GitHub table, its first row the head.
+				let head = true
+				for (const tr of elements(b)) {
+					const row = cells(tr).map(c => replace(this.inlineMarkdown(c), "|", "\\|"))
+					out += `| ${row.join(" | ")} |\n`
+					if (head) {
+						out += `|${row.map(_ => " --- |").join("")}\n`
+						head = false
+					}
+				}
+				out += "\n"
+			} else if (b.name == "grammar" || b.name == "example") {
+				out += `\`\`\`${if (b.name == "grammar") "grammar" else "bober"}\n${verbatim(b)}\n\`\`\`\n\n`
+			} else {
+				throw new Invalid(`<${b.name}>: not a block`)
+			}
+		}
+		return out
+	}
+
+	/// The text in n as Markdown, on one line.
+	inlineMarkdown(n: Node): string throws Invalid {
+		let out = ""
+		for (const c of n.children) {
+			if (c.kind == "text") {
+				out += c.data
+			} else if (c.kind != "element") {
+				continue
+			} else if (c.name == "code") {
+				const t = c.text()
+				out += if (indexOf(t, "`") < 0) `\`${t}\`` else `\`\` ${t} \`\``
+			} else if (c.name == "dfn" || c.name == "em") {
+				out += `*${this.inlineMarkdown(c)}*`
+			} else if (c.name == "ref") {
+				out += `§${this.numbers.get(c.text())!}`
+			} else {
+				throw new Invalid(`<${c.name}> in <${n.name}>: not text`)
+			}
+		}
+		return split(trim(out), "\n").map(l => trim(l)).join(" ")
+	}
+
+	/// Where on GitHub at, a path and a line as src/type.bob:691, is.
+	link(at: string): string {
+		const colon = indexOf(at, ":")
+		return if (colon < 0) this.source + at
+			else `${this.source}${at.slice(0, colon)}#L${at.slice(colon + 1, at.length)}`
+	}
+}
+
+/// The value of n's attribute name, which it shall have.
+function need(n: Node, name: string): string throws Invalid {
+	const v = n.attr(name)
+	if (v == null) {
+		throw new Invalid(`<${n.name}>: no ${name}`)
+	}
+	return v!
+}
+
+/// The element children of n.
+function elements(n: Node): Node[] { return n.children.filter(c => c.kind == "element") }
+/// The sections in n.
+function sections(n: Node): Node[] { return elements(n).filter(c => c.name == "section") }
+
+/// The id of the section titled title: its letters and digits, lowercase, the runs of others a hyphen each.
+function id(title: string): string {
+	const t = lower(title)
+	let out = ""
+	let gap = false
+	for (let i = 0; i < t.length; i++) {
+		if (isAlphanumeric(t[i])) {
+			if (gap && out != "") {
+				out += "-"
+			}
+			out += t.slice(i, i + 1)
+			gap = false
+		} else {
+			gap = true
+		}
+	}
+	return out
+}
+
+/// The cells of tr, which shall be a <tr> of <th>s and <td>s.
+function cells(tr: Node): Node[] throws Invalid {
+	const cs = elements(tr)
+	if (tr.name != "tr" || cs.some(c => c.name != "th" && c.name != "td")) {
+		throw new Invalid(`<${tr.name}> in a table: not a <tr> of <th>s and <td>s`)
+	}
+	return cs
+}
+
+/// li, which shall be an <li>.
+function item(li: Node): Node throws Invalid {
+	if (li.name != "li") {
+		throw new Invalid(`<${li.name}> in a list: not an <li>`)
+	}
+	return li
+}
+
+/// The text of a grammar or an example, without the blank lines around it and the indentation its lines share.
+function verbatim(n: Node): string {
+	const all = split(n.text(), "\n")
+	let from = 0
+	let to = all.length
+	while (from < to && trim(all[from]) == "") {
+		from++
+	}
+	while (to > from && trim(all[to - 1]) == "") {
+		to--
+	}
+	const lines = all.slice(from, to)
+	let indent: i32 = 1 << 30
+	for (const l of lines) {
+		if (trim(l) != "") {
+			let i = 0
+			while (i < l.length && (l[i] == 32 || l[i] == 9)) {
+				i++
+			}
+			indent = if (i < indent) i else indent
+		}
+	}
+	return lines.map(l => if (l.length < indent) trim(l) else l.slice(indent, l.length)).join("\n")
+}

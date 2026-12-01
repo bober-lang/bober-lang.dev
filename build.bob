@@ -1,0 +1,178 @@
+//! Writes the site to site/: pages/ with what bober prints, the guide, the spec and std's reference, each as Markdown
+//! and as plain HTML, its Bober coloured as bober lsp tells, then llms.txt, llms-full.txt, install.sh and style.css.
+//! Run from here, with cmark-gfm on PATH: `bober run build.bob spec.xml`, the spec in XML as bober's src/spec.bob writes
+//! it, or without one, `bober run build.bob`, for a site without the spec.
+
+import { endsWith, indexOf, startsWith } from "std/algo"
+import { parse } from "std/encoding/xml"
+import { exists, glob, makeTempDir, mkdir, mkdirAll, readFile, removeAll, writeFile } from "std/fs"
+import { base, dir, join } from "std/fs/path"
+import { run } from "std/process"
+import { ParseError, replace, split, trim } from "std/string"
+import { setenv } from "stdlib.h"
+import { HashMap } from "std/collections/hashmap"
+import { blocks, highlightBlocks } from "./highlight"
+import { Invalid, Spec } from "./spec"
+import { LspError, Token, semanticTokens } from "./tokens"
+
+/// The pages the nav links, each by its name and title.
+const nav: [string, string][] = [
+	["index", "Bober"],
+	["install", "Install"],
+	["guide", "Guide"],
+	["spec", "Spec"],
+	["std", "Standard library"],
+	["agents", "For agents"],
+	["issues", "Reporting"]
+]
+
+/// A program that failed, with what it printed.
+class Failed {
+	msg: string
+
+	constructor(msg: string) { this.msg = msg }
+}
+
+function main(): i32 {
+	if (args().length > 1) {
+		print("usage: bober run build.bob [spec.xml]")
+		return 2
+	}
+	// run gives what a program prints with its errors, in which bober's note of a newer version must not land.
+	setenv("BOBER_NO_UPDATE_CHECK", "1", 1)
+	try {
+		const tmp = makeTempDir("site")
+		try {
+			build(tmp)
+		} finally {
+			removeAll(tmp)
+		}
+		return 0
+	} catch (e: Failed | Invalid | LspError | IoError) {
+		print(if (e instanceof IoError) e.message() else if (e instanceof Invalid) `spec: ${e.msg}` else e.msg)
+		return 1
+	}
+}
+
+function build(tmp: string) throws Failed | Invalid | LspError | IoError {
+	if (exists("site")) {
+		removeAll("site")
+	}
+	mkdir("site")
+	for (const p of [...glob("pages/*.md"), "install.sh", "style.css"]) {
+		writeFile(join("site", base(p)), readFile(p))
+	}
+	const skill = output(["bober", "skill"], tmp)
+	writeFile("site/guide.md", skill.slice(indexOf(skill, "\n---\n") + 5, skill.length)) // without its front matter
+	const spec = if (args().length == 1) readSpec(args()[0], tmp) else null
+	if (spec != null) {
+		writeFile("site/spec.md", spec!.markdown())
+	}
+	const links = nav.filter(n => n[0] != "spec" || spec != null)
+	// Each module listed as "- `std/fs`: …", linked to its page.
+	const mods: string[] = []
+	let std = "# Standard library\n\n"
+	for (const line of lines(output(["bober", "doc", "std"], tmp))) {
+		const end = if (startsWith(line, "- `")) indexOf(line, "`", 3) else -1
+		if (end < 0) {
+			std += line + "\n"
+			continue
+		}
+		const m = line.slice(3, end)
+		mods.push(m)
+		std += `- [\`${m}\`](${m}.md)${line.slice(end + 1, line.length)}\n`
+	}
+	writeFile("site/std.md", std)
+	for (const m of mods) {
+		mkdirAll(dir(`site/${m}`))
+		writeFile(`site/${m}.md`, output(["bober", "doc", m], tmp))
+	}
+	const pages = [...links.map(n => n[0]), ...mods]
+	const bodies: string[] = []
+	let full = ""
+	for (const p of pages) {
+		const md = readFile(`site/${p}.md`)
+		bodies.push(if (p == "spec") spec!.html() else markdown(md, tmp))
+		full += md + "\n"
+	}
+	// The Bober of every page, each once, told of by one server.
+	const tokens = new HashMap[string, Token[]]()
+	const codes: string[] = []
+	for (const body of bodies) {
+		for (const code of blocks(body)) {
+			if (!tokens.has(code)) {
+				tokens.set(code, [])
+				codes.push(code)
+			}
+		}
+	}
+	const told = semanticTokens(codes, tmp)
+	for (let i = 0; i < codes.length; i++) {
+		tokens.set(codes[i], told[i])
+	}
+	for (let i = 0; i < pages.length; i++) {
+		writeFile(`site/${pages[i]}.html`, page(pages[i], highlightBlocks(bodies[i], tokens), links))
+	}
+	writeFile("site/llms-full.txt", full)
+	writeFile("site/llms.txt", llms(std, links))
+}
+
+/// The spec in the file path, its places in bober's source linked on GitHub at the commit of the bober that runs this.
+function readSpec(path: string, tmp: string): Spec throws Failed | Invalid | IoError {
+	const xml = readFile(path)
+	const commit = split(trim(output(["bober", "version"], tmp)), " ")[1] // bober <commit> <date>
+	try {
+		const root = parse(xml).children.filter(c => c.kind == "element")
+		if (root.length != 1 || root[0].name != "spec") {
+			throw new Invalid("no <spec>")
+		}
+		return new Spec(root[0], `https://github.com/bober-lang/bober/blob/${commit}/`)
+	} catch (e: ParseError) {
+		throw new Invalid(`not XML: ${e.kind} error at byte ${e.at}`)
+	}
+}
+
+/// The page p, whose body is the HTML body, titled by its <h1> and under the nav of links.
+function page(p: string, body: string, links: [string, string][]): string {
+	const names = split(p, "/")
+	const up = names.slice(1, names.length).map(_ => "../").join("") // from site/p.html back to site/
+	const bar = links.map(n => `<a href="${up}${n[0]}.html">${n[1]}</a>`).join(" | ")
+	const h1 = indexOf(body, "<h1>")
+	const title = if (h1 < 0) p else body.slice(h1 + 4, indexOf(body, "</h1>", h1))
+	return "<!doctype html>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width\">\n"
+		+ `<link rel="stylesheet" href="${up}style.css">\n`
+		+ `<title>${title}</title>\n<p>${bar} | <a href="https://github.com/bober-lang/bober">GitHub</a></p>\n` + body
+}
+
+/// md as HTML, its links to other pages' Markdown made links to their HTML.
+function markdown(md: string, tmp: string): string throws Failed | IoError {
+	writeFile(join(tmp, "page.md"), replace(md, ".md)", ".html)"))
+	return output(["cmark-gfm", "-e", "table", join(tmp, "page.md")], tmp)
+}
+
+/// llms.txt: index.md's title and summary, then links to each page's Markdown and to std's modules'.
+function llms(std: string, links: [string, string][]): string throws IoError {
+	let out = ""
+	let i = 0
+	for (const line of lines(readFile("site/index.md"))) {
+		if (startsWith(line, "```")) {
+			break
+		}
+		out += (if (i == 2) "> " else "") + line + "\n" // the summary, after the title, quoted
+		i++
+	}
+	out += "## Docs\n\n" + links.map(n => `- [${n[1]}](${n[0]}.md)\n`).join("") + "\n## Standard library\n\n"
+	return out + lines(std).filter(l => startsWith(l, "- ")).map(l => l + "\n").join("")
+}
+
+/// What argv prints, its errors included; throws Failed if it fails.
+function output(argv: string[], tmp: string): string throws Failed | IoError {
+	const out = join(tmp, "out")
+	if (run(argv, out) != 0) {
+		throw new Failed(`${argv.join(" ")} failed:\n${readFile(out)}`)
+	}
+	return readFile(out)
+}
+
+/// The lines of s, without the newline that ends the last.
+function lines(s: string): string[] { return split(if (endsWith(s, "\n")) s.slice(0, s.length - 1) else s, "\n") }

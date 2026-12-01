@@ -1,0 +1,51 @@
+import { HashMap } from "std/collections/hashmap"
+import { blocks, highlight, highlightBlocks } from "./highlight"
+import { Token } from "./tokens"
+
+test "keywords of control and others, but not after a dot" {
+	assert highlight("if (a.new) return null", [])
+		== `<span class="x">if</span> (<span class="v">a</span>.<span class="v">new</span>) `
+			+ `<span class="x">return</span> <span class="k">null</span>`
+}
+
+test "names as the grammar guesses: called, a type, or a variable" {
+	assert highlight("f (x): i32 | Box", [])
+		== `<span class="f">f</span> (<span class="v">x</span>): <span class="t">i32</span> | <span class="t">Box</span>`
+}
+
+test "tokens tell names' kinds" {
+	const ts = [new Token(6, 1, "variable.readonly"), new Token(9, 3, "type"), new Token(15, 1, "parameter")]
+	assert highlight("const x: Box = y", ts)
+		== `<span class="k">const</span> <span class="r">x</span>: <span class="t">Box</span> = <span class="v">y</span>`
+	assert highlight("a", [new Token(0, 1, "function"), new Token(0, 1, "nonsense")]) == `<span class="f">a</span>`
+}
+
+test "strings, numbers and comments" {
+	assert highlight(`("a\\"<", 'b', 1_000, 0x1f, 2.5E-1, 0xE-1) // c`, [])
+		== `(<span class="s">&quot;a\\&quot;&lt;&quot;</span>, <span class="s">'b'</span>, <span class="n">1_000</span>, `
+			+ `<span class="n">0x1f</span>, <span class="n">2.5E-1</span>, <span class="n">0xE</span>-<span class="n">1</span>) `
+			+ `<span class="c">// c</span>`
+}
+
+test "templates colour their code" {
+	assert highlight("`a${ {b: null}.b }c`", [])
+		== `<span class="s">\`a</span><span class="k">\${</span> {<span class="v">b</span>: <span class="k">null</span>}.`
+			+ `<span class="v">b</span> <span class="k">}</span><span class="s">c\`</span>`
+}
+
+test "what is cut short ends with the code" {
+	assert highlight(`"a`, []) == `<span class="s">&quot;a</span>`
+	assert highlight("`a${b", []) == `<span class="s">\`a</span><span class="k">\${</span><span class="v">b</span>`
+}
+
+test "blocks of cmark-gfm's html" {
+	const html = "<p>if</p>\n<pre><code class=\"language-bober\">if (a &lt; &quot;&amp;&quot;) {}\n</code></pre>\n"
+		+ "<pre><code class=\"language-sh\">if</code></pre>"
+	assert blocks(html).length == 1 && blocks(html)[0] == "if (a < \"&\") {}\n"
+	const tokens = new HashMap[string, Token[]]()
+	tokens.set(blocks(html)[0], [new Token(4, 1, "parameter")])
+	assert highlightBlocks(html, tokens)
+		== "<p>if</p>\n<pre><code class=\"language-bober\">"
+			+ `<span class="x">if</span> (<span class="v">a</span> &lt; <span class="s">&quot;&amp;&quot;</span>) {}`
+			+ "\n</code></pre>\n<pre><code class=\"language-sh\">if</code></pre>"
+}

@@ -1,0 +1,34 @@
+/* The one stylesheet of every page: a readable column of plain serif text, light or dark as the system is. */
+:root { color-scheme: light dark; --muted: #666; --line: #ccc; --link: #00c;
+	--control: #af00db; --keyword: #0000ff; --string: #a31515; --number: #098658; --comment: #008000;
+	--type: #267f99; --function: #795e26; --variable: #001080; --constant: #0070c1; }
+@media (prefers-color-scheme: dark) {
+	:root { --muted: #999; --line: #555; --link: #8ab4f8;
+		--control: #c586c0; --keyword: #569cd6; --string: #ce9178; --number: #b5cea8; --comment: #6a9955;
+		--type: #4ec9b0; --function: #dcdcaa; --variable: #9cdcfe; --constant: #4fc1ff; }
+}
+body { max-width: 42rem; margin: 0 auto; padding: 1rem; font: 17px/1.5 Charter, "Bitstream Charter", Georgia, "Times New Roman", serif; }
+a { color: var(--link); }
+body > p:first-of-type { padding-bottom: .5rem; border-bottom: 1px solid var(--line); }
+h1, h2, h3, h4 { line-height: 1.25; margin: 1.75rem 0 .5rem; }
+code, pre { font: .875em/1.45 Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+pre { padding-left: 1rem; overflow-x: auto; }
+pre code { font-size: 1em; }
+/* Bober's code, as highlight.bob classes it, in VS Code's colours, Light+ and Dark+. */
+.x { color: var(--control); }
+.k { color: var(--keyword); }
+.s { color: var(--string); }
+.n { color: var(--number); }
+.c { color: var(--comment); }
+.t { color: var(--type); }
+.f { color: var(--function); }
+.v { color: var(--variable); }
+.r { color: var(--constant); }
+pre.grammar { border-left: 1px solid var(--line); }
+table { border-collapse: collapse; }
+th, td { border: 1px solid var(--line); padding: .2rem .5rem; text-align: left; vertical-align: top; }
+p.at { margin: -.4rem 0 .5rem; font-size: .85rem; }
+p.at a { color: var(--muted); }
+nav ul { list-style: none; padding-left: 1.25rem; margin: 0; }
+nav > ul { padding-left: 0; columns: 2; }
+nav > ul > li { break-inside: avoid; }

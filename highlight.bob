@@ -1,0 +1,227 @@
+//! Bober's code as HTML coloured as bober's VS Code extension colours it: by TypeScript's grammar, the extension's,
+//! and over it by the semantic tokens of bober lsp, which tell each name's kind. Each piece is a <span> of a class
+//! style.css colours: x a keyword of control, k another keyword, s a string, n a number, c a comment, t a type, f a
+//! function, v a variable, parameter or property, r a readonly one. A name no token tells of is coloured as the
+//! grammar would: a function if called, a type if a basic one or capitalized, else a variable.
+
+import { indexOf } from "std/algo"
+
+import { apostrophe, backslash, dollar, dot, isAlphanumeric, isDigit, isSpace, isUpper, lf, lparen, minus, plus, quote,
+	slash, toLower, underscore, zero } from "std/ascii"
+
+import { HashMap } from "std/collections/hashmap"
+import { replace } from "std/string"
+import { Token } from "./tokens"
+
+/// TypeScript's keywords of control, which its grammar scopes keyword.control.
+const control = ["as", "await", "break", "case", "catch", "continue", "default", "do", "else", "export", "finally",
+	"for", "from", "if", "import", "return", "switch", "throw", "try", "while", "yield"]
+
+/// Its other keywords, scoped storage, keyword.operator or constant.language.
+const keywords = ["async", "class", "const", "extends", "false", "function", "implements", "in", "instanceof",
+	"interface", "let", "new", "null", "of", "private", "readonly", "static", "this", "true", "type", "typeof", "var"]
+
+/// Bober's basic types, which TypeScript's grammar colours as types where they are written.
+const basics = ["bool", "f32", "f64", "i8", "i16", "i32", "i64", "never", "string", "u8", "u16", "u32", "u64",
+	"unknown", "void"]
+
+/// Each kind of semantic token's class.
+const kinds: [string, string][] = [
+	["namespace", "t"],
+	["type", "t"],
+	["class", "t"],
+	["interface", "t"],
+	["typeParameter", "t"],
+	["function", "f"],
+	["method", "f"],
+	["parameter", "v"],
+	["parameter.readonly", "v"],
+	["variable", "v"],
+	["variable.readonly", "r"],
+	["property", "v"],
+	["property.readonly", "r"]
+]
+
+const open = "<pre><code class=\"language-bober\">"
+const backtick = "`" as u8
+const lbrace = "{" as u8
+const rbrace = "}" as u8
+const space = " " as u8
+const x = "x" as u8
+const e = "e" as u8
+
+/// The code of each <pre><code class="language-bober"> in html, as it is, not as HTML.
+export function blocks(html: string): string[] {
+	const out: string[] = []
+	let s = indexOf(html, open)
+	while (s >= 0) {
+		const end = indexOf(html, "</code></pre>", s)
+		out.push(unescape(html.slice(s + open.length, end)))
+		s = indexOf(html, open, end)
+	}
+	return out
+}
+
+/// html with the code of each <pre><code class="language-bober"> in it coloured, by its tokens.
+export function highlightBlocks(html: string, tokens: HashMap[string, Token[]]): string {
+	let out = ""
+	let at = 0
+	let s = indexOf(html, open)
+	while (s >= 0) {
+		const end = indexOf(html, "</code></pre>", s)
+		const code = unescape(html.slice(s + open.length, end))
+		out += html.slice(at, s + open.length) + highlight(code, tokens.get(code) ?? [])
+		at = end
+		s = indexOf(html, open, end)
+	}
+	return out + html.slice(at, html.length)
+}
+
+/// code, Bober, as HTML, its names coloured by tokens where they tell.
+export function highlight(code: string, tokens: Token[]): string {
+	const names = new HashMap[i32, string]()
+	for (const t of tokens) {
+		for (const k of kinds) {
+			if (k[0] == t.kind) {
+				names.set(t.at, k[1])
+			}
+		}
+	}
+	return new Scanner(code, names).scan(0, false)[0]
+}
+
+class Scanner {
+	code: string
+	/// The class of the name at each place a token tells of.
+	names: HashMap[i32, string]
+
+	constructor(code: string, names: HashMap[i32, string]) {
+		this.code = code
+		this.names = names
+	}
+
+	/// The code from from as HTML, to its end or, if nested, to the } closing the ${ it starts after; and where it
+	/// stopped.
+	scan(from: i32, nested: bool): [string, i32] {
+		const code = this.code
+		let out = ""
+		let i = from
+		let depth = 0
+		let afterDot = false
+		while (i < code.length) {
+			const c = code[i]
+			const start = i
+			if (c == slash && i + 1 < code.length && code[i + 1] == slash) {
+				while (i < code.length && code[i] != lf) {
+					i++
+				}
+				out += span("c", code.slice(start, i))
+			} else if (c == quote || c == apostrophe) {
+				i++
+				while (i < code.length && code[i] != c && code[i] != lf) {
+					i += if (code[i] == backslash) 2 else 1
+				}
+				i = end(code, i + 1)
+				out += span("s", code.slice(start, i))
+			} else if (c == backtick) {
+				const t = this.template(i)
+				out += t[0]
+				i = t[1]
+			} else if (isDigit(c)) {
+				const hex = c == zero && i + 1 < code.length && toLower(code[i + 1]) == x
+				while (i < code.length
+					&& (isAlphanumeric(code[i]) || code[i] == dot || code[i] == underscore
+						|| !hex && (code[i] == plus || code[i] == minus) && toLower(code[i - 1]) == e)) {
+					i++
+				}
+				out += span("n", code.slice(start, i))
+			} else if (word(c)) {
+				while (i < code.length && word(code[i])) {
+					i++
+				}
+				out += span(this.name(start, i, afterDot), code.slice(start, i))
+			} else {
+				if (nested && c == lbrace) {
+					depth++
+				} else if (nested && c == rbrace) {
+					if (depth == 0) {
+						return [out, i]
+					}
+					depth--
+				}
+				out += escape(code.slice(i, i + 1))
+				i++
+			}
+			if (!isSpace(c)) {
+				afterDot = c == dot && i == start + 1
+			}
+		}
+		return [out, i]
+	}
+
+	/// The class of the word from start to end: its token's, else its keyword's, else the grammar's guess.
+	name(start: i32, end: i32, afterDot: bool): string {
+		const w = this.code.slice(start, end)
+		const told = this.names.get(start)
+		if (told != null) {
+			return told!
+		} else if (!afterDot && control.some(k => k == w)) {
+			return "x"
+		} else if (!afterDot && keywords.some(k => k == w)) {
+			return "k"
+		}
+		let next = end
+		while (next < this.code.length && this.code[next] == space) {
+			next++
+		}
+		return if (next < this.code.length && this.code[next] == lparen) "f"
+			else if (basics.some(b => b == w) || isUpper(w[0])) "t"
+			else "v"
+	}
+
+	/// The template literal at from as HTML, its ${ }s' code coloured; and where it ends.
+	template(from: i32): [string, i32] {
+		const code = this.code
+		let out = ""
+		let start = from
+		let i = from + 1
+		while (i < code.length && code[i] != backtick) {
+			if (code[i] == backslash) {
+				i += 2
+			} else if (code[i] == dollar && i + 1 < code.length && code[i + 1] == lbrace) {
+				out += span("s", code.slice(start, i)) + span("k", "${")
+				const inner = this.scan(i + 2, true)
+				out += inner[0]
+				if (inner[1] < code.length) {
+					out += span("k", "}")
+				}
+				start = end(code, inner[1] + 1)
+				i = start
+			} else {
+				i++
+			}
+		}
+		i = end(code, i + 1)
+		return [out + span("s", code.slice(start, i)), i]
+	}
+}
+
+/// i, but not past the end of code.
+function end(code: string, i: i32): i32 { return if (i < code.length) i else code.length }
+/// Whether c may be in a name or keyword.
+function word(c: u8): bool { return isAlphanumeric(c) || c == underscore || c == dollar }
+
+/// text in a span of class cls, or nothing if it is empty.
+function span(cls: string, text: string): string {
+	return if (text == "") "" else `<span class="${cls}">${escape(text)}</span>`
+}
+
+/// s as HTML's text or an attribute's value.
+export function escape(s: string): string {
+	return replace(replace(replace(replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;")
+}
+
+/// The text that s, HTML's text as cmark-gfm writes it, stands for.
+function unescape(s: string): string {
+	return replace(replace(replace(replace(s, "&quot;", "\""), "&lt;", "<"), "&gt;", ">"), "&amp;", "&")
+}
