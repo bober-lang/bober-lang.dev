@@ -8,7 +8,8 @@ import { parse } from "std/encoding/xml"
 import { exists, glob, makeTempDir, mkdir, mkdirAll, readFile, removeAll, writeFile } from "std/fs"
 import { base, dir, join } from "std/fs/path"
 import { run } from "std/process"
-import { ParseError, replace, split, trim } from "std/string"
+import { replace, split, trim } from "std/string"
+import { ParseError } from "std/types"
 import { setenv } from "stdlib.h"
 import { HashMap } from "std/collections/hashmap"
 import { blocks, highlightBlocks } from "./highlight"
@@ -33,7 +34,7 @@ class Failed {
 	constructor(msg: string) { this.msg = msg }
 }
 
-function main(): i32 {
+function main(): u8 {
 	if (args().length > 1) {
 		print("usage: bober run build.bob [spec.xml]")
 		return 2
@@ -49,7 +50,7 @@ function main(): i32 {
 		}
 		return 0
 	} catch (e: Failed | Invalid | LspError | IoError) {
-		print(if (e instanceof IoError) e.message() else if (e instanceof Invalid) `spec: ${e.msg}` else e.msg)
+		print(if (e instanceof IoError) e.toString() else if (e instanceof Invalid) `spec: ${e.msg}` else e.msg)
 		return 1
 	}
 }

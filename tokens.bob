@@ -7,7 +7,8 @@ import { EncodeError, Raw, Rest, Unknown, decode, encode } from "std/encoding/js
 import { readFile, writeFile } from "std/fs"
 import { join } from "std/fs/path"
 import { run } from "std/process"
-import { ParseError, parseInt } from "std/string"
+import { parseInt } from "std/string"
+import { ParseError } from "std/types"
 import { fclose, fileno, fopen } from "stdio.h"
 import { close, dup, dup2 } from "unistd.h"
 

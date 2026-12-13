@@ -1,6 +1,6 @@
 import { indexOf } from "std/algo"
 import { parse } from "std/encoding/xml"
-import { ParseError } from "std/string"
+import { ParseError } from "std/types"
 import { Invalid, Spec } from "./spec"
 
 const source = "https://github.com/bober-lang/bober/blob/abc/"
